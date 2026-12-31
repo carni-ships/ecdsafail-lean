@@ -5,6 +5,19 @@ on:
     branches: [master, main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      submit:
+        description: "Submit to Yukon if benchmark.sh passes"
+        type: boolean
+        default: false
+      model:
+        description: "Model name for Yukon attribution"
+        type: string
+        default: "Gemini"
+      note:
+        description: "Short public submission note"
+        type: string
+        default: "Verified via GitHub Actions"
 
 concurrency:
   group: lean-bench-${{ github.ref }}
@@ -25,7 +38,8 @@ jobs:
           df -h
 
       - name: Restore elan & Lake packages cache
-        uses: actions/cache@v4
+        id: cache-pkgs
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.elan
@@ -33,7 +47,8 @@ jobs:
           key: lean-pkgs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
 
       - name: Restore trusted ECDSAAdd build cache
-        uses: actions/cache@v4
+        id: cache-build
+        uses: actions/cache/restore@v4
         with:
           path: |
             .lake/build
@@ -53,6 +68,24 @@ jobs:
           set -o pipefail
           ./benchmark.sh | tee benchmark_output.log
 
+      - name: Save elan & Lake packages cache
+        if: always() && steps.cache-pkgs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/packages
+          key: ${{ steps.cache-pkgs.outputs.cache-primary-key }}
+
+      - name: Save trusted ECDSAAdd build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .lake/build
+            .lake/trusted-oleans.sha256
+          key: ${{ steps.cache-build.outputs.cache-primary-key }}
+
       - name: Upload benchmark log
         if: always()
         uses: actions/upload-artifact@v4
@@ -60,3 +93,22 @@ jobs:
           name: benchmark-log-${{ github.sha }}
           path: benchmark_output.log
           if-no-files-found: ignore
+
+      - name: Submit to Yukon (gated)
+        if: github.event_name == 'workflow_dispatch' && inputs.submit == true && success()
+        env:
+          YUKON_API_KEY: ${{ secrets.YUKON_API_KEY }}
+          SUBMISSION_MODEL: ${{ inputs.model }}
+          SUBMISSION_NOTE: ${{ inputs.note }}
+        run: |
+          if [ -z "$YUKON_API_KEY" ]; then
+            echo "YUKON_API_KEY secret is not set; skipping submit."
+            exit 1
+          fi
+          if ! command -v yukon >/dev/null 2>&1; then
+            echo "yukon CLI not installed on runner yet; install from yukon.org before enabling submit."
+            exit 1
+          fi
+          printf '%s\n' "$SUBMISSION_NOTE" > submission-note.md
+          yukon login "$YUKON_API_KEY" --api https://api.yukon.org
+          yukon submit --model "$SUBMISSION_MODEL" --note-file submission-note.md
