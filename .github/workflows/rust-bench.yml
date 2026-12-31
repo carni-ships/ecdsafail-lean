@@ -1,0 +1,56 @@
+name: Rust ECDSA.fail Benchmark
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - ".github/workflows/rust-bench.yml"
+      - "rust-patches/**"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout this repo (for optional rust-patches/)
+        uses: actions/checkout@v4
+        with:
+          path: fork
+
+      - name: Checkout Layr-Labs/ecdsafail-challenge
+        uses: actions/checkout@v4
+        with:
+          repository: Layr-Labs/ecdsafail-challenge
+          path: challenge
+
+      - name: Cache Cargo registry & build target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            challenge/target
+          key: rust-ecdsafail-${{ runner.os }}-${{ hashFiles('challenge/Cargo.lock', 'challenge/rust-toolchain*') }}
+
+      - name: Run Rust benchmark.sh
+        working-directory: challenge
+        run: |
+          set -o pipefail
+          chmod +x ./benchmark.sh
+          ./benchmark.sh | tee ../rust_benchmark_output.log
+
+      - name: Upload Rust benchmark log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-benchmark-log-${{ github.sha }}
+          path: |
+            rust_benchmark_output.log
+            challenge/score.json
+            challenge/results.tsv
+          if-no-files-found: ignore
