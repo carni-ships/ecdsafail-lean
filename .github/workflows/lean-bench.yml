@@ -1,0 +1,62 @@
+name: Lean Setup & Benchmark
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: lean-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check runner resources
+        run: |
+          nproc
+          free -h
+          df -h
+
+      - name: Restore elan & Lake packages cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/packages
+          key: lean-pkgs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+
+      - name: Restore trusted ECDSAAdd build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .lake/build
+            .lake/trusted-oleans.sha256
+          key: lean-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}-${{ github.sha }}
+          restore-keys: |
+            lean-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}-
+
+      - name: Run setup.sh (builds protected targets once)
+        run: |
+          chmod +x ./setup.sh ./benchmark.sh
+          ./setup.sh
+
+      - name: Run benchmark.sh
+        id: bench
+        run: |
+          set -o pipefail
+          ./benchmark.sh | tee benchmark_output.log
+
+      - name: Upload benchmark log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-log-${{ github.sha }}
+          path: benchmark_output.log
+          if-no-files-found: ignore
