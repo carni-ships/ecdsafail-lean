@@ -28,20 +28,22 @@ jobs:
           repository: Layr-Labs/ecdsafail-challenge
           path: challenge
 
-      - name: Cache Cargo registry & build target
+      - name: Cache Rustup, Cargo registry & build target
         uses: actions/cache@v4
         with:
           path: |
+            ~/.rustup
             ~/.cargo/registry
             ~/.cargo/git
             challenge/target
           key: rust-ecdsafail-${{ runner.os }}-${{ hashFiles('challenge/Cargo.lock', 'challenge/rust-toolchain*') }}
 
-      - name: Run Rust benchmark.sh
+      - name: Run Rust setup.sh & benchmark.sh
         working-directory: challenge
         run: |
           set -o pipefail
-          chmod +x ./benchmark.sh
+          chmod +x ./setup.sh ./benchmark.sh
+          ./setup.sh
           ./benchmark.sh | tee ../rust_benchmark_output.log
 
       - name: Upload Rust benchmark log
