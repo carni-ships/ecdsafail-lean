@@ -127,7 +127,12 @@ jobs:
         if: steps.cache-core.outputs.cache-hit != 'true'
         run: |
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/lake" --wfail build \
+          sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          taskset -c 0,1 "$HOME/.elan/bin/lake" --wfail build \
             ECDSAAdd.Challenge.Contract \
             ECDSAAdd.Judge.Main \
             ECDSAAdd.Baselines.SkywalkCertificate
@@ -170,6 +175,13 @@ jobs:
         run: |
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           chmod +x ./setup.sh ./benchmark.sh
+          if [ ! -f /swapfile ]; then
+            sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+            free -h
+          fi
           ./setup.sh
 
       - name: Save trusted ECDSAAdd build cache
