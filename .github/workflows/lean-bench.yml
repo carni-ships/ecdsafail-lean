@@ -53,7 +53,7 @@ jobs:
           "$HOME/.elan/bin/lake" exe cache get
 
       - name: Save elan & Lake packages cache
-        if: steps.cache-pkgs.outputs.cache-hit != 'true'
+        if: always() && steps.cache-pkgs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -64,7 +64,7 @@ jobs:
   warmup-core:
     needs: warmup-pkgs
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -93,7 +93,7 @@ jobs:
             ECDSAAdd.Baselines.SkywalkCertificate
 
       - name: Save core build cache
-        if: steps.cache-core.outputs.cache-hit != 'true'
+        if: always() && steps.cache-core.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .lake/build
@@ -133,6 +133,7 @@ jobs:
           ./setup.sh
 
       - name: Save trusted ECDSAAdd build cache
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: |
