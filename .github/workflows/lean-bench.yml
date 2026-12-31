@@ -24,21 +24,89 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  bench:
+  warmup-pkgs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Check runner resources
-        run: |
-          nproc
-          free -h
-          df -h
+      - uses: actions/checkout@v4
 
       - name: Restore elan & Lake packages cache
         id: cache-pkgs
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/packages
+          key: lean-pkgs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+
+      - name: Install Lean toolchain & fetch Mathlib cache
+        if: steps.cache-pkgs.outputs.cache-hit != 'true'
+        run: |
+          if ! command -v elan >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSfL \
+              https://raw.githubusercontent.com/leanprover/elan/464c9d28395000a2a0128e07081e4956d50eced2/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          toolchain="$(tr -d '[:space:]' < lean-toolchain)"
+          "$HOME/.elan/bin/elan" toolchain install "$toolchain"
+          "$HOME/.elan/bin/lake" exe cache get
+
+      - name: Save elan & Lake packages cache
+        if: steps.cache-pkgs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/packages
+          key: ${{ steps.cache-pkgs.outputs.cache-primary-key }}
+
+  warmup-core:
+    needs: warmup-pkgs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore elan & Lake packages cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/packages
+          key: lean-pkgs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+
+      - name: Restore core build cache
+        id: cache-core
+        uses: actions/cache/restore@v4
+        with:
+          path: .lake/build
+          key: lean-core-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+
+      - name: Build Contract, Judge, and SkywalkCertificate
+        if: steps.cache-core.outputs.cache-hit != 'true'
+        run: |
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lake" --wfail build \
+            ECDSAAdd.Challenge.Contract \
+            ECDSAAdd.Judge.Main \
+            ECDSAAdd.Baselines.SkywalkCertificate
+
+      - name: Save core build cache
+        if: steps.cache-core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .lake/build
+          key: ${{ steps.cache-core.outputs.cache-primary-key }}
+
+  bench:
+    needs: warmup-core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore elan & Lake packages cache
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -56,35 +124,26 @@ jobs:
           key: lean-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}-${{ github.sha }}
           restore-keys: |
             lean-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}-
+            lean-core-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
 
-      - name: Run setup.sh (builds protected targets once)
+      - name: Run setup.sh (finishes ValueWalkCertificate & digests)
         run: |
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           chmod +x ./setup.sh ./benchmark.sh
           ./setup.sh
 
-      - name: Run benchmark.sh
-        id: bench
-        run: |
-          set -o pipefail
-          ./benchmark.sh | tee benchmark_output.log
-
-      - name: Save elan & Lake packages cache
-        if: always() && steps.cache-pkgs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.elan
-            .lake/packages
-          key: ${{ steps.cache-pkgs.outputs.cache-primary-key }}
-
       - name: Save trusted ECDSAAdd build cache
-        if: always()
         uses: actions/cache/save@v4
         with:
           path: |
             .lake/build
             .lake/trusted-oleans.sha256
           key: ${{ steps.cache-build.outputs.cache-primary-key }}
+
+      - name: Run benchmark.sh
+        run: |
+          set -o pipefail
+          ./benchmark.sh | tee benchmark_output.log
 
       - name: Upload benchmark log
         if: always()
