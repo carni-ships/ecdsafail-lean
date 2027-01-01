@@ -127,11 +127,13 @@ jobs:
         if: steps.cache-core.outputs.cache-hit != 'true'
         run: |
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          free -h
+          if [ ! -f /swapfile2 ]; then
+            sudo fallocate -l 12G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=12288 status=none
+            sudo chmod 600 /swapfile2
+            sudo mkswap /swapfile2
+            sudo swapon /swapfile2
+            free -h
+          fi
           taskset -c 0,1,2 "$HOME/.elan/bin/lake" --wfail build \
             ECDSAAdd.Challenge.Contract \
             ECDSAAdd.Judge.Main \
@@ -175,11 +177,11 @@ jobs:
         run: |
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           chmod +x ./setup.sh ./benchmark.sh
-          if [ ! -f /swapfile ]; then
-            sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none
-            sudo chmod 600 /swapfile
-            sudo mkswap /swapfile
-            sudo swapon /swapfile
+          if [ ! -f /swapfile2 ]; then
+            sudo fallocate -l 12G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=12288 status=none
+            sudo chmod 600 /swapfile2
+            sudo mkswap /swapfile2
+            sudo swapon /swapfile2
             free -h
           fi
           ./setup.sh
