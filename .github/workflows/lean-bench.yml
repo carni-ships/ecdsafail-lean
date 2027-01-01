@@ -102,7 +102,7 @@ jobs:
   warmup-core-2:
     needs: warmup-core-1
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -132,7 +132,7 @@ jobs:
           sudo mkswap /swapfile
           sudo swapon /swapfile
           free -h
-          taskset -c 0,1 "$HOME/.elan/bin/lake" --wfail build \
+          taskset -c 0,1,2 "$HOME/.elan/bin/lake" --wfail build \
             ECDSAAdd.Challenge.Contract \
             ECDSAAdd.Judge.Main \
             ECDSAAdd.Baselines.SkywalkCertificate
