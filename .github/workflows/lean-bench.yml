@@ -119,7 +119,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .lake/build
-          key: lean-core-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+          key: lean-core-v2-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
           restore-keys: |
             lean-core1-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
 
@@ -140,7 +140,7 @@ jobs:
             ECDSAAdd.Baselines.SkywalkCertificate
 
       - name: Save core build cache
-        if: always() && steps.cache-core.outputs.cache-hit != 'true'
+        if: success() && steps.cache-core.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .lake/build
@@ -171,7 +171,7 @@ jobs:
           key: lean-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}-${{ github.sha }}
           restore-keys: |
             lean-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}-
-            lean-core-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+            lean-core-v2-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
 
       - name: Run setup.sh (finishes ValueWalkCertificate & digests)
         run: |
@@ -187,7 +187,7 @@ jobs:
           ./setup.sh
 
       - name: Save trusted ECDSAAdd build cache
-        if: always()
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |
