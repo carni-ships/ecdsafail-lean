@@ -149,7 +149,7 @@ jobs:
   warmup-core-3:
     needs: warmup-core-2
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -166,7 +166,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .lake/build
-          key: lean-core-v2-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+          key: lean-core3-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
           restore-keys: |
             lean-core2-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
             lean-core1-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
@@ -182,10 +182,10 @@ jobs:
             sudo swapon /swapfile2
             free -h
           fi
-          taskset -c 0,1,2 "$HOME/.elan/bin/lake" --wfail build \
+          timeout -k 30 600 taskset -c 0,1,2 "$HOME/.elan/bin/lake" --wfail build \
             ECDSAAdd.Challenge.Contract \
             ECDSAAdd.Judge.Main \
-            ECDSAAdd.Baselines.SkywalkCertificate
+            ECDSAAdd.Baselines.SkywalkCertificate || true
 
       - name: Save core-v2 build cache
         if: success() && steps.cache-core3.outputs.cache-hit != 'true'
@@ -194,8 +194,107 @@ jobs:
           path: .lake/build
           key: ${{ steps.cache-core3.outputs.cache-primary-key }}
 
-  bench:
+  warmup-core-4:
     needs: warmup-core-3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore elan & Lake packages cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/packages
+          key: lean-pkgs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+
+      - name: Restore core4 build cache
+        id: cache-core4
+        uses: actions/cache/restore@v4
+        with:
+          path: .lake/build
+          key: lean-core4-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+          restore-keys: |
+            lean-core3-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+            lean-core2-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+            lean-core1-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+
+      - name: Build Contract, Judge, and SkywalkCertificate (10m checkpoint 4)
+        if: steps.cache-core4.outputs.cache-hit != 'true'
+        run: |
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          if [ ! -f /swapfile2 ]; then
+            sudo fallocate -l 12G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=12288 status=none
+            sudo chmod 600 /swapfile2
+            sudo mkswap /swapfile2
+            sudo swapon /swapfile2
+            free -h
+          fi
+          timeout -k 30 600 taskset -c 0,1,2 "$HOME/.elan/bin/lake" --wfail build \
+            ECDSAAdd.Challenge.Contract \
+            ECDSAAdd.Judge.Main \
+            ECDSAAdd.Baselines.SkywalkCertificate || true
+
+      - name: Save core4 build cache
+        if: success() && steps.cache-core4.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .lake/build
+          key: ${{ steps.cache-core4.outputs.cache-primary-key }}
+
+  warmup-core-5:
+    needs: warmup-core-4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore elan & Lake packages cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/packages
+          key: lean-pkgs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+
+      - name: Restore core-v2 build cache
+        id: cache-core5
+        uses: actions/cache/restore@v4
+        with:
+          path: .lake/build
+          key: lean-core-v2-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+          restore-keys: |
+            lean-core4-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+            lean-core3-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+            lean-core2-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+            lean-core1-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'ECDSAAdd/Framework/**', 'ECDSAAdd/Math/**', 'ECDSAAdd/Circuit/**', 'ECDSAAdd/Arithmetic/**', 'ECDSAAdd/Challenge/**', 'ECDSAAdd/Judge/**', 'ECDSAAdd/Baselines/**') }}
+
+      - name: Finish remaining Contract, Judge, and SkywalkCertificate
+        if: steps.cache-core5.outputs.cache-hit != 'true'
+        run: |
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          if [ ! -f /swapfile2 ]; then
+            sudo fallocate -l 12G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=12288 status=none
+            sudo chmod 600 /swapfile2
+            sudo mkswap /swapfile2
+            sudo swapon /swapfile2
+            free -h
+          fi
+          taskset -c 0,1,2 "$HOME/.elan/bin/lake" --wfail build \
+            ECDSAAdd.Challenge.Contract \
+            ECDSAAdd.Judge.Main \
+            ECDSAAdd.Baselines.SkywalkCertificate
+
+      - name: Save core-v2 build cache
+        if: success() && steps.cache-core5.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .lake/build
+          key: ${{ steps.cache-core5.outputs.cache-primary-key }}
+
+  bench:
+    needs: warmup-core-5
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
