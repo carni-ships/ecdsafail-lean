@@ -39,6 +39,13 @@ jobs:
             challenge/target
           key: rust-ecdsafail-${{ runner.os }}-${{ hashFiles('challenge/Cargo.lock', 'challenge/rust-toolchain*') }}
 
+      - name: Apply rust-patches if present
+        working-directory: challenge
+        run: |
+          if [ -f ../fork/rust-patches/apply.sh ]; then
+            bash ../fork/rust-patches/apply.sh
+          fi
+
       - name: Run Rust setup.sh & benchmark.sh
         working-directory: challenge
         run: |
