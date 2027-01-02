@@ -13,26 +13,48 @@ on:
         type: boolean
         default: false
       census_blocks:
-        description: "census.rs BLOCKS count for fast_screen (8192 for full)"
+        description: "census.rs BLOCKS count for fast_screen (128/256/512; 8192 for full)"
         type: string
         default: "8192"
+      configs_json:
+        description: "Optional JSON override for matrix configs (defaults to rust-patches/sweep.json)"
+        type: string
+        default: ""
 
 concurrency:
   group: rust-bench-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.load.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: load
+        env:
+          OVERRIDE_JSON: ${{ github.event.inputs.configs_json || '' }}
+        run: |
+          python3 - << 'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from pathlib import Path
+          raw = os.environ["OVERRIDE_JSON"].strip()
+          if raw:
+              data = json.loads(raw)
+          else:
+              data = json.loads(Path("rust-patches/sweep.json").read_text())
+          assert isinstance(data, list) and len(data) > 0
+          print("matrix=" + json.dumps({"include": data}))
+          PY
+
   rust-bench:
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        cfg:
-          - base-ctrl
-          - fr25-odc025
-          - fr30-odc025-alpha002
-          - fr40-odc025
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout this repo (for optional rust-patches/)
         uses: actions/checkout@v4
@@ -59,17 +81,20 @@ jobs:
       - name: Apply matrix experiment patch
         working-directory: challenge
         env:
-          CFG: ${{ matrix.cfg }}
+          CFG_NAME: ${{ matrix.name }}
+          CFG_PARAMS: ${{ toJson(matrix.params) }}
           FAST_SCREEN: ${{ github.event.inputs.fast_screen || 'false' }}
           CENSUS_BLOCKS: ${{ github.event.inputs.census_blocks || '8192' }}
         run: |
           python3 - << 'PY'
-          import os, re
+          import json, os, re
           from pathlib import Path
 
-          cfg = os.environ["CFG"]
+          name = os.environ["CFG_NAME"]
+          params = json.loads(os.environ["CFG_PARAMS"] or "{}")
           fast = os.environ["FAST_SCREEN"].lower() == "true"
           blocks = os.environ["CENSUS_BLOCKS"].strip()
+
           cen_p = Path("src/point_add/census.rs")
           cen_t = cen_p.read_text()
 
@@ -78,32 +103,22 @@ jobs:
               cen_t, nb = re.subn(r"const BLOCKS: usize = \d+;", f"const BLOCKS: usize = {blocks};", cen_t, count=1)
               assert nb == 1
 
-          def set_const(txt, name, val):
-              new_txt, n = re.subn(rf"const {name}: [^=]+= [^;]+;", lambda m: m.group(0).split("=")[0] + f"= {val};", txt, count=1)
-              assert n == 1, f"Could not patch {name}"
-              return new_txt
-
-          if cfg == "base-ctrl":
-              pass
-          elif cfg == "fr25-odc025":
-              cen_t = set_const(cen_t, "FR_BONUS", "2.50")
-              cen_t = set_const(cen_t, "ODC_W", "0.25")
-          elif cfg == "fr30-odc025-alpha002":
-              cen_t = set_const(cen_t, "FR_BONUS", "3.00")
-              cen_t = set_const(cen_t, "ODC_W", "0.25")
-              cen_t = set_const(cen_t, "ALPHA", "0.02")
-          elif cfg == "fr40-odc025":
-              cen_t = set_const(cen_t, "FR_BONUS", "4.00")
-              cen_t = set_const(cen_t, "ODC_W", "0.25")
-          else:
-              raise SystemExit(f"Unknown CFG={cfg}")
+          for k, v in params.items():
+              new_t, n = re.subn(
+                  rf"const {re.escape(k)}: [^=]+= [^;]+;",
+                  lambda m: m.group(0).split("=")[0] + f"= {v};",
+                  cen_t,
+                  count=1,
+              )
+              assert n == 1, f"Could not patch {k}={v}"
+              cen_t = new_t
 
           cen_p.write_text(cen_t)
-          print(f"Applied CFG={cfg} (fast_screen={fast}, blocks={blocks if fast else '8192'})")
+          print(f"Applied {name}: params={params}, fast_screen={fast}, blocks={blocks if fast else '8192'}")
           PY
           git diff src/point_add/census.rs
 
-      - name: Run Rust build_circuit (fast) or full benchmark.sh (with timings)
+      - name: Run Rust build_circuit (fast) or full benchmark.sh (with exit-safe timings)
         working-directory: challenge
         env:
           FAST_SCREEN: ${{ github.event.inputs.fast_screen || 'false' }}
@@ -115,23 +130,31 @@ jobs:
             cargo build --release --bin build_circuit
             t1=$(date +%s)
             echo "[timing] cargo_build_sec=$((t1 - t0))" | tee ../rust_timing.log
+            set +e
             ./target/release/build_circuit 2>&1 | tee ../rust_benchmark_output.log
+            ec=$?
+            set -e
             t2=$(date +%s)
-            echo "[timing] run_sec=$((t2 - t1))" | tee -a ../rust_timing.log
+            echo "[timing] run_sec=$((t2 - t1)) exit_code=$ec" | tee -a ../rust_timing.log
+            exit $ec
           else
             ./setup.sh
             t1=$(date +%s)
             echo "[timing] setup_sec=$((t1 - t0))" | tee ../rust_timing.log
+            set +e
             ./benchmark.sh 2>&1 | tee ../rust_benchmark_output.log
+            ec=$?
+            set -e
             t2=$(date +%s)
-            echo "[timing] run_sec=$((t2 - t1))" | tee -a ../rust_timing.log
+            echo "[timing] run_sec=$((t2 - t1)) exit_code=$ec" | tee -a ../rust_timing.log
+            exit $ec
           fi
 
       - name: Write per-job summary to GITHUB_STEP_SUMMARY
         if: always()
         run: |
           {
-            echo "### Rust ECDSA.fail Validation (\`${{ matrix.cfg }}\`, BLOCKS=8192)"
+            echo "### Rust ECDSA.fail (\`${{ matrix.name }}\`, fast=\`${{ github.event.inputs.fast_screen || 'false' }}\`)"
             echo ""
             echo "| Metric | Value |"
             echo "| --- | --- |"
@@ -165,7 +188,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rust-benchmark-log-${{ github.sha }}-cfg-${{ matrix.cfg }}
+          name: rust-benchmark-log-${{ github.sha }}-cfg-${{ matrix.name }}
           path: |
             rust_benchmark_output.log
             rust_timing.log
@@ -184,7 +207,7 @@ jobs:
           pattern: rust-benchmark-log-*
           path: results
 
-      - name: Rank full validation results vs base-ctrl
+      - name: Rank sweep results vs base-ctrl with winner banner
         run: |
           python3 - << 'PY' >> "$GITHUB_STEP_SUMMARY"
           import re
@@ -196,11 +219,8 @@ jobs:
           for d in sorted(Path("results").glob("rust-benchmark-log-*")):
               m = re.search(r"-cfg-(.+)$", d.name)
               cfg = m.group(1) if m else "?"
-              qubits = None
-              static_t = None
-              ops = None
-              mismatches = "?"
-              phase_g = "?"
+              qubits = static_t = ops = None
+              mismatches = phase_g = "?"
               run_sec = "—"
               log_f = d / "rust_benchmark_output.log"
               if log_f.is_file():
@@ -226,8 +246,7 @@ jobs:
                   if mt:
                       run_sec = f"{int(mt.group(1))}s"
               if cfg == "base-ctrl":
-                  base_t = static_t
-                  base_op = ops
+                  base_t, base_op = static_t, ops
               parsed.append((
                   qubits if qubits is not None else 999999,
                   static_t if static_t is not None else 999999999,
@@ -236,7 +255,11 @@ jobs:
               ))
 
           parsed.sort()
-          print("### Rust Full Validation Sweep (`BLOCKS=8192`, `9,024` shots)\n")
+          clean = [r for r in parsed if r[7] == "0" and r[8] == "0" and r[5] is not None]
+          print("### Rust Sweep Leaderboard\n")
+          if clean and base_t is not None and clean[0][5] < base_t:
+              b = clean[0]
+              print(f"> **Clean Winner (0 mismatches, 0 phase-g):** `{b[3]}` (`{b[5] - base_t:+,}` static T, `Q={b[4]}`)\n")
           print("| Config | Qubits | Final Static T | Δ Static T | Emitted Ops | Δ Ops | Mismatches | Phase-g | Runtime |")
           print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
           for _, _, _, cfg, q, st, op, mm, pg, run_sec in parsed:
