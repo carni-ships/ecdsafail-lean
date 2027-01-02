@@ -9,9 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       fast_screen:
-        description: "Fast discovery mode (BLOCKS=512, build_circuit only, skips 9024-shot eval)"
+        description: "Fast discovery mode (build_circuit only, skips 9024-shot eval)"
         type: boolean
         default: true
+      census_blocks:
+        description: "census.rs BLOCKS count for fast_screen (e.g. 128, 256, 512; 8192 for full)"
+        type: string
+        default: "128"
 
 concurrency:
   group: rust-bench-${{ github.ref }}
@@ -26,11 +30,11 @@ jobs:
       matrix:
         cfg:
           - base-ctrl
-          - fr15-odc025
-          - fr15-odc015
-          - fr20-odc025
           - fr25-odc025
-          - fr15-odc025-alpha002
+          - fr30-odc025
+          - fr40-odc025
+          - fr30-odc035
+          - fr30-odc025-alpha002
     steps:
       - name: Checkout this repo (for optional rust-patches/)
         uses: actions/checkout@v4
@@ -59,6 +63,7 @@ jobs:
         env:
           CFG: ${{ matrix.cfg }}
           FAST_SCREEN: ${{ github.event.inputs.fast_screen || 'true' }}
+          CENSUS_BLOCKS: ${{ github.event.inputs.census_blocks || '128' }}
         run: |
           python3 - << 'PY'
           import os, re
@@ -66,11 +71,13 @@ jobs:
 
           cfg = os.environ["CFG"]
           fast = os.environ["FAST_SCREEN"].lower() == "true"
+          blocks = os.environ["CENSUS_BLOCKS"].strip()
           cen_p = Path("src/point_add/census.rs")
           cen_t = cen_p.read_text()
 
           if fast:
-              cen_t, nb = re.subn(r"const BLOCKS: usize = \d+;", "const BLOCKS: usize = 512;", cen_t, count=1)
+              assert blocks.isdigit() and int(blocks) > 0, f"Invalid CENSUS_BLOCKS={blocks}"
+              cen_t, nb = re.subn(r"const BLOCKS: usize = \d+;", f"const BLOCKS: usize = {blocks};", cen_t, count=1)
               assert nb == 1, "Could not patch BLOCKS"
 
           def set_const(txt, name, val):
@@ -80,27 +87,27 @@ jobs:
 
           if cfg == "base-ctrl":
               pass
-          elif cfg == "fr15-odc025":
-              cen_t = set_const(cen_t, "FR_BONUS", "1.50")
-              cen_t = set_const(cen_t, "ODC_W", "0.25")
-          elif cfg == "fr15-odc015":
-              cen_t = set_const(cen_t, "FR_BONUS", "1.50")
-              cen_t = set_const(cen_t, "ODC_W", "0.15")
-          elif cfg == "fr20-odc025":
-              cen_t = set_const(cen_t, "FR_BONUS", "2.00")
-              cen_t = set_const(cen_t, "ODC_W", "0.25")
           elif cfg == "fr25-odc025":
               cen_t = set_const(cen_t, "FR_BONUS", "2.50")
               cen_t = set_const(cen_t, "ODC_W", "0.25")
-          elif cfg == "fr15-odc025-alpha002":
-              cen_t = set_const(cen_t, "FR_BONUS", "1.50")
+          elif cfg == "fr30-odc025":
+              cen_t = set_const(cen_t, "FR_BONUS", "3.00")
+              cen_t = set_const(cen_t, "ODC_W", "0.25")
+          elif cfg == "fr40-odc025":
+              cen_t = set_const(cen_t, "FR_BONUS", "4.00")
+              cen_t = set_const(cen_t, "ODC_W", "0.25")
+          elif cfg == "fr30-odc035":
+              cen_t = set_const(cen_t, "FR_BONUS", "3.00")
+              cen_t = set_const(cen_t, "ODC_W", "0.35")
+          elif cfg == "fr30-odc025-alpha002":
+              cen_t = set_const(cen_t, "FR_BONUS", "3.00")
               cen_t = set_const(cen_t, "ODC_W", "0.25")
               cen_t = set_const(cen_t, "ALPHA", "0.02")
           else:
               raise SystemExit(f"Unknown CFG={cfg}")
 
           cen_p.write_text(cen_t)
-          print(f"Applied CFG={cfg} (fast_screen={fast})")
+          print(f"Applied CFG={cfg} (fast_screen={fast}, blocks={blocks if fast else '8192'})")
           PY
           git diff src/point_add/census.rs
 
@@ -112,7 +119,7 @@ jobs:
           set -o pipefail
           chmod +x ./setup.sh ./benchmark.sh
           if [ "$FAST_SCREEN" = "true" ]; then
-            echo "=== FAST SCREEN MODE: build_circuit only (BLOCKS=512) ==="
+            echo "=== FAST SCREEN MODE: build_circuit only ==="
             t0=$(date +%s)
             cargo build --release --bin build_circuit
             t1=$(date +%s)
@@ -226,7 +233,7 @@ jobs:
               ))
 
           parsed.sort()
-          print("### Rust Fast-Screen Sweep (`BLOCKS=512`, `build_circuit` only)\n")
+          print("### Rust Fast-Screen Sweep (`build_circuit` only)\n")
           print("*Full `BLOCKS=8192` baseline (`a36389ee`): `Q=1219`, `emitted ops=10,051,782`, `score=872,441,957`*\n")
           print("| Config | Peak Q | Final Static T | Δ Static T | Emitted Ops | Δ Ops | Runtime |")
           print("| --- | --- | --- | --- | --- | --- | --- |")
