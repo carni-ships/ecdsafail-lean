@@ -8,14 +8,10 @@ on:
       - "rust-patches/**"
   workflow_dispatch:
     inputs:
-      min_tpl_list:
-        description: "Comma-separated census MIN_TPL values to sweep in parallel"
-        type: string
-        default: "615,610,600,590"
       baseline_score:
         description: "Current best score to flag NEW BEST against"
         type: string
-        default: "872441624"
+        default: "872441957"
       submit:
         description: "Submit to ecdsa.fail if benchmark.sh passes (single-value runs only)"
         type: boolean
@@ -26,28 +22,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    outputs:
-      values: ${{ steps.set.outputs.values }}
-    steps:
-      - id: set
-        run: |
-          raw="${{ github.event.inputs.min_tpl_list || '615,610,600,590' }}"
-          python3 - "$raw" >> "$GITHUB_OUTPUT" << 'PY'
-          import json, sys
-          vals = [v.strip() for v in sys.argv[1].split(",") if v.strip()]
-          print("values=" + json.dumps(vals))
-          PY
-
   rust-bench:
-    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        min_tpl: ${{ fromJSON(needs.plan.outputs.values) }}
+        cfg:
+          - q1218
+          - fold60
+          - ahead26
+          - ahead22
+          - odc035
+          - alpha002
     steps:
       - name: Checkout this repo (for optional rust-patches/)
         uses: actions/checkout@v4
@@ -71,29 +58,46 @@ jobs:
             challenge/target
           key: rust-ecdsafail-${{ runner.os }}-${{ hashFiles('challenge/Cargo.lock', 'challenge/rust-toolchain*') }}
 
-      - name: Apply rust-patches (and matrix MIN_TPL override)
+      - name: Apply matrix experiment patch
         working-directory: challenge
         env:
-          MATRIX_MIN_TPL: ${{ matrix.min_tpl }}
+          CFG: ${{ matrix.cfg }}
         run: |
-          if [ -f ../fork/rust-patches/apply.sh ]; then
-            bash ../fork/rust-patches/apply.sh
-          fi
           python3 - << 'PY'
           import os, re
           from pathlib import Path
-          tpl = os.environ["MATRIX_MIN_TPL"]
-          p = Path("src/point_add/census.rs")
-          txt = p.read_text()
-          new_txt, n = re.subn(
-              r"const MIN_TPL: f64 = [0-9.]+;",
-              f"const MIN_TPL: f64 = {tpl}.0;" if "." not in tpl else f"const MIN_TPL: f64 = {tpl};",
-              txt,
-              count=1,
-          )
-          assert n == 1, f"Failed to set MIN_TPL={tpl} in {p}"
-          p.write_text(new_txt)
-          print(f"Set census.rs MIN_TPL={tpl}")
+
+          cfg = os.environ["CFG"]
+          mod_p = Path("src/point_add/mod.rs")
+          cen_p = Path("src/point_add/census.rs")
+          mod_t = mod_p.read_text()
+          cen_t = cen_p.read_text()
+
+          if cfg == "q1218":
+              mod_t, n1 = re.subn(r"const ROW_CAP_SHIFT: i64 = 6;", "const ROW_CAP_SHIFT: i64 = 7;", mod_t, count=1)
+              mod_t = mod_t.replace("--lf-q-cap 1220 --ksq-q-cap 1219", "--lf-q-cap 1219 --ksq-q-cap 1218", 1)
+              assert n1 == 1
+          elif cfg == "fold60":
+              assert "--fold-window 58" in mod_t
+              mod_t = mod_t.replace("--fold-window 58", "--fold-window 60", 1)
+          elif cfg == "ahead26":
+              assert "--lf-ahead 24" in mod_t
+              mod_t = mod_t.replace("--lf-ahead 24", "--lf-ahead 26", 1)
+          elif cfg == "ahead22":
+              assert "--lf-ahead 24" in mod_t
+              mod_t = mod_t.replace("--lf-ahead 24", "--lf-ahead 22", 1)
+          elif cfg == "odc035":
+              cen_t, n = re.subn(r"const ODC_W: f64 = [0-9.]+;", "const ODC_W: f64 = 0.35;", cen_t, count=1)
+              assert n == 1
+          elif cfg == "alpha002":
+              cen_t, n = re.subn(r"const ALPHA: f64 = [0-9.]+;", "const ALPHA: f64 = 0.02;", cen_t, count=1)
+              assert n == 1
+          else:
+              raise SystemExit(f"Unknown CFG={cfg}")
+
+          mod_p.write_text(mod_t)
+          cen_p.write_text(cen_t)
+          print(f"Applied experiment CFG={cfg}")
           PY
           git diff --stat src/point_add/
 
@@ -109,14 +113,13 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Rust ECDSA.fail Benchmark (\`MIN_TPL=${{ matrix.min_tpl }}\`)"
+            echo "### Rust ECDSA.fail Benchmark (\`${{ matrix.cfg }}\`)"
             echo ""
             echo "| Metric | Value |"
             echo "| --- | --- |"
             python3 - << 'PY'
           import json
           from pathlib import Path
-
           log = Path("rust_benchmark_output.log")
           score_f = Path("challenge/score.json")
           if score_f.is_file():
@@ -151,22 +154,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rust-benchmark-log-${{ github.sha }}-tpl-${{ matrix.min_tpl }}
+          name: rust-benchmark-log-${{ github.sha }}-cfg-${{ matrix.cfg }}
           path: |
             rust_benchmark_output.log
             challenge/score.json
             challenge/results.tsv
           if-no-files-found: ignore
-
-      - name: Submit to ecdsa.fail (gated)
-        if: github.event_name == 'workflow_dispatch' && inputs.submit == true && success()
-        working-directory: challenge
-        run: |
-          if ! command -v ecdsafail >/dev/null 2>&1; then
-            curl -fsSL https://api.ecdsa.fail/install.sh | sh
-            export PATH="$HOME/.local/bin:$HOME/.ecdsafail/bin:$PATH"
-          fi
-          ecdsafail submit
 
   collect:
     needs: rust-bench
@@ -181,7 +174,7 @@ jobs:
 
       - name: Rank sweep results against baseline
         env:
-          BASELINE_SCORE: ${{ github.event.inputs.baseline_score || '872441624' }}
+          BASELINE_SCORE: ${{ github.event.inputs.baseline_score || '872441957' }}
         run: |
           python3 - << 'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os, re
@@ -190,8 +183,8 @@ jobs:
           baseline = float(os.environ["BASELINE_SCORE"])
           rows = []
           for d in sorted(Path("results").glob("rust-benchmark-log-*")):
-              m = re.search(r"-tpl-([0-9.]+)$", d.name)
-              tpl = m.group(1) if m else "?"
+              m = re.search(r"-cfg-(.+)$", d.name)
+              cfg = m.group(1) if m else "?"
               score_val = None
               qubits = None
               avg_t = None
@@ -227,15 +220,15 @@ jobs:
               verdict = "FAIL/INCOMPLETE"
               if shots_ok and mismatches == "0" and score_val is not None:
                   verdict = "NEW BEST" if score_val < baseline else "PASS (slower)"
-              rows.append((score_val if score_val is not None else float("inf"), tpl, qubits, avg_t, mismatches, verdict))
+              rows.append((score_val if score_val is not None else float("inf"), cfg, qubits, avg_t, mismatches, verdict))
 
           rows.sort(key=lambda r: r[0])
           print(f"### Rust Sweep Leaderboard (baseline `{int(baseline):,}`)\n")
-          print("| `MIN_TPL` | Qubits | Avg Toffoli | Score | Mismatches | Verdict |")
+          print("| Config | Qubits | Avg Toffoli | Score | Mismatches | Verdict |")
           print("| --- | --- | --- | --- | --- | --- |")
-          for score, tpl, q, t, mm, verdict in rows:
+          for score, cfg, q, t, mm, verdict in rows:
               s_str = f"{score:,.0f}" if score != float("inf") else "—"
               q_str = str(q) if q is not None else "—"
               t_str = f"{t:,.3f}" if isinstance(t, (int, float)) else "—"
-              print(f"| `{tpl}` | `{q_str}` | `{t_str}` | `{s_str}` | `{mm}` | **{verdict}** |")
+              print(f"| `{cfg}` | `{q_str}` | `{t_str}` | `{s_str}` | `{mm}` | **{verdict}** |")
           PY
