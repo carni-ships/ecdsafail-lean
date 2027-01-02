@@ -1,0 +1,7 @@
+[
+  {"name": "base-ctrl", "params": {}},
+  {"name": "fr05-odc010", "params": {"FR_BONUS": "0.50", "ODC_W": "0.10"}},
+  {"name": "fr10-odc010", "params": {"FR_BONUS": "1.00", "ODC_W": "0.10"}},
+  {"name": "fr15-odc010", "params": {"FR_BONUS": "1.50", "ODC_W": "0.10"}},
+  {"name": "fr20-odc015", "params": {"FR_BONUS": "2.00", "ODC_W": "0.15"}}
+]
