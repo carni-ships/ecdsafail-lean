@@ -26,11 +26,11 @@ jobs:
       matrix:
         cfg:
           - base-ctrl
-          - frbonus1
-          - frbonus15
-          - frbonus1-alpha002
-          - frbonus1-odc025
-          - frbonus1-tpl580
+          - fr15-odc025
+          - fr15-odc015
+          - fr20-odc025
+          - fr25-odc025
+          - fr15-odc025-alpha002
     steps:
       - name: Checkout this repo (for optional rust-patches/)
         uses: actions/checkout@v4
@@ -80,19 +80,22 @@ jobs:
 
           if cfg == "base-ctrl":
               pass
-          elif cfg == "frbonus1":
-              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
-          elif cfg == "frbonus15":
+          elif cfg == "fr15-odc025":
               cen_t = set_const(cen_t, "FR_BONUS", "1.50")
-          elif cfg == "frbonus1-alpha002":
-              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
-              cen_t = set_const(cen_t, "ALPHA", "0.02")
-          elif cfg == "frbonus1-odc025":
-              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
               cen_t = set_const(cen_t, "ODC_W", "0.25")
-          elif cfg == "frbonus1-tpl580":
-              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
-              cen_t = set_const(cen_t, "MIN_TPL", "580.0")
+          elif cfg == "fr15-odc015":
+              cen_t = set_const(cen_t, "FR_BONUS", "1.50")
+              cen_t = set_const(cen_t, "ODC_W", "0.15")
+          elif cfg == "fr20-odc025":
+              cen_t = set_const(cen_t, "FR_BONUS", "2.00")
+              cen_t = set_const(cen_t, "ODC_W", "0.25")
+          elif cfg == "fr25-odc025":
+              cen_t = set_const(cen_t, "FR_BONUS", "2.50")
+              cen_t = set_const(cen_t, "ODC_W", "0.25")
+          elif cfg == "fr15-odc025-alpha002":
+              cen_t = set_const(cen_t, "FR_BONUS", "1.50")
+              cen_t = set_const(cen_t, "ODC_W", "0.25")
+              cen_t = set_const(cen_t, "ALPHA", "0.02")
           else:
               raise SystemExit(f"Unknown CFG={cfg}")
 
@@ -101,7 +104,7 @@ jobs:
           PY
           git diff src/point_add/census.rs
 
-      - name: Run Rust build_circuit (fast) or full benchmark.sh
+      - name: Run Rust build_circuit (fast) or full benchmark.sh (with timings)
         working-directory: challenge
         env:
           FAST_SCREEN: ${{ github.event.inputs.fast_screen || 'true' }}
@@ -110,8 +113,13 @@ jobs:
           chmod +x ./setup.sh ./benchmark.sh
           if [ "$FAST_SCREEN" = "true" ]; then
             echo "=== FAST SCREEN MODE: build_circuit only (BLOCKS=512) ==="
+            t0=$(date +%s)
             cargo build --release --bin build_circuit
+            t1=$(date +%s)
+            echo "[timing] cargo_build_sec=$((t1 - t0))" | tee ../rust_timing.log
             ./target/release/build_circuit 2>&1 | tee ../rust_benchmark_output.log
+            t2=$(date +%s)
+            echo "[timing] build_circuit_sec=$((t2 - t1))" | tee -a ../rust_timing.log
           else
             ./setup.sh
             ./benchmark.sh 2>&1 | tee ../rust_benchmark_output.log
@@ -127,16 +135,16 @@ jobs:
             echo "| --- | --- |"
             python3 - << 'PY'
           from pathlib import Path
-          log = Path("rust_benchmark_output.log")
-          if log.is_file():
-              for line in log.read_text(errors="replace").splitlines():
-                  s = line.strip()
-                  if any(k in s for k in (
-                      "[pr3963] static T", "tested shots", "classical mismatches",
-                      "phase-garbage", "ancilla-garbage", "all 9024 shots",
-                      "avg executed Toffoli", "emitted ops", "qubits",
-                  )):
-                      print(f"| log | `{s[:140]}` |")
+          for p in (Path("rust_timing.log"), Path("rust_benchmark_output.log")):
+              if p.is_file():
+                  for line in p.read_text(errors="replace").splitlines():
+                      s = line.strip()
+                      if any(k in s for k in (
+                          "[timing]", "[pr3963] static T", "tested shots", "classical mismatches",
+                          "phase-garbage", "ancilla-garbage", "all 9024 shots",
+                          "avg executed Toffoli", "emitted ops", "peak_qubits", "qubits",
+                      )):
+                          print(f"| log | `{s[:140]}` |")
           PY
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -158,6 +166,7 @@ jobs:
           name: rust-benchmark-log-${{ github.sha }}-cfg-${{ matrix.cfg }}
           path: |
             rust_benchmark_output.log
+            rust_timing.log
             challenge/score.json
             challenge/results.tsv
           if-no-files-found: ignore
@@ -173,23 +182,26 @@ jobs:
           pattern: rust-benchmark-log-*
           path: results
 
-      - name: Rank sweep results by (qubits, static_t, ops)
+      - name: Rank sweep results by (qubits, static_t, ops) with deltas vs base-ctrl
         run: |
           python3 - << 'PY' >> "$GITHUB_STEP_SUMMARY"
           import re
           from pathlib import Path
 
-          rows = []
+          parsed = []
+          base_t = None
+          base_op = None
           for d in sorted(Path("results").glob("rust-benchmark-log-*")):
               m = re.search(r"-cfg-(.+)$", d.name)
               cfg = m.group(1) if m else "?"
               qubits = None
               static_t = None
               ops = None
+              bc_sec = "—"
               log_f = d / "rust_benchmark_output.log"
               if log_f.is_file():
                   txt = log_f.read_text(errors="replace")
-                  mq = re.search(r"qubits\s*:\s*(\d+)", txt)
+                  mq = re.search(r"qubits\s*:\s*(\d+)", txt) or re.search(r"peak_qubits\s*\(hi\)\s*:\s*(\d+)", txt)
                   if mq:
                       qubits = int(mq.group(1))
                   mt_all = re.findall(r"\[pr3963\] static T \d+ -> (\d+)", txt)
@@ -198,21 +210,31 @@ jobs:
                   mo = re.search(r"emitted ops\s*:\s*(\d+)", txt)
                   if mo:
                       ops = int(mo.group(1))
-              rows.append((
+              tim_f = d / "rust_timing.log"
+              if tim_f.is_file():
+                  mt = re.search(r"build_circuit_sec=(\d+)", tim_f.read_text(errors="replace"))
+                  if mt:
+                      bc_sec = f"{int(mt.group(1))}s"
+              if cfg == "base-ctrl":
+                  base_t = static_t
+                  base_op = ops
+              parsed.append((
                   qubits if qubits is not None else 999999,
                   static_t if static_t is not None else 999999999,
                   ops if ops is not None else 999999999,
-                  cfg, qubits, static_t, ops,
+                  cfg, qubits, static_t, ops, bc_sec,
               ))
 
-          rows.sort()
+          parsed.sort()
           print("### Rust Fast-Screen Sweep (`BLOCKS=512`, `build_circuit` only)\n")
           print("*Full `BLOCKS=8192` baseline (`a36389ee`): `Q=1219`, `emitted ops=10,051,782`, `score=872,441,957`*\n")
-          print("| Config | Qubits | Final Static T | Emitted Ops |")
-          print("| --- | --- | --- | --- |")
-          for _, _, _, cfg, q, st, op in rows:
+          print("| Config | Peak Q | Final Static T | Δ Static T | Emitted Ops | Δ Ops | Runtime |")
+          print("| --- | --- | --- | --- | --- | --- | --- |")
+          for _, _, _, cfg, q, st, op, bc_sec in parsed:
               q_s = str(q) if q is not None else "—"
               st_s = f"{st:,}" if st is not None else "—"
+              dt_s = f"{st - base_t:+,}" if (st is not None and base_t is not None) else "—"
               op_s = f"{op:,}" if op is not None else "—"
-              print(f"| `{cfg}` | `{q_s}` | `{st_s}` | `{op_s}` |")
+              do_s = f"{op - base_op:+,}" if (op is not None and base_op is not None) else "—"
+              print(f"| `{cfg}` | `{q_s}` | `{st_s}` | `{dt_s}` | `{op_s}` | `{do_s}` | `{bc_sec}` |")
           PY
