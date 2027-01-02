@@ -3,6 +3,9 @@ name: Lean Setup & Benchmark
 on:
   push:
     branches: [master, main]
+    paths:
+      - "ECDSAAdd/**"
+      - ".github/workflows/lean-bench.yml"
   pull_request:
   workflow_dispatch:
     inputs:
