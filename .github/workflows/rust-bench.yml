@@ -12,10 +12,6 @@ on:
         description: "Current best score to flag NEW BEST against"
         type: string
         default: "872441957"
-      submit:
-        description: "Submit to ecdsa.fail if benchmark.sh passes (single-value runs only)"
-        type: boolean
-        default: false
 
 concurrency:
   group: rust-bench-${{ github.ref }}
@@ -29,12 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         cfg:
-          - q1218
-          - fold60
-          - ahead26
-          - ahead22
-          - odc035
-          - alpha002
+          - ahead22-fix
+          - ahead26-fix
+          - fold56
+          - fold54
+          - frbonus1
+          - maxk96
     steps:
       - name: Checkout this repo (for optional rust-patches/)
         uses: actions/checkout@v4
@@ -73,24 +69,25 @@ jobs:
           mod_t = mod_p.read_text()
           cen_t = cen_p.read_text()
 
-          if cfg == "q1218":
-              mod_t, n1 = re.subn(r"const ROW_CAP_SHIFT: i64 = 6;", "const ROW_CAP_SHIFT: i64 = 7;", mod_t, count=1)
-              mod_t = mod_t.replace("--lf-q-cap 1220 --ksq-q-cap 1219", "--lf-q-cap 1219 --ksq-q-cap 1218", 1)
-              assert n1 == 1
-          elif cfg == "fold60":
-              assert "--fold-window 58" in mod_t
-              mod_t = mod_t.replace("--fold-window 58", "--fold-window 60", 1)
-          elif cfg == "ahead26":
-              assert "--lf-ahead 24" in mod_t
-              mod_t = mod_t.replace("--lf-ahead 24", "--lf-ahead 26", 1)
-          elif cfg == "ahead22":
-              assert "--lf-ahead 24" in mod_t
+          if cfg == "ahead22-fix":
+              assert "--lf-ahead 24" in mod_t and "--lf-q18-starts 24,42,60,78,96" in mod_t
               mod_t = mod_t.replace("--lf-ahead 24", "--lf-ahead 22", 1)
-          elif cfg == "odc035":
-              cen_t, n = re.subn(r"const ODC_W: f64 = [0-9.]+;", "const ODC_W: f64 = 0.35;", cen_t, count=1)
+              mod_t = mod_t.replace("--lf-q18-starts 24,42,60,78,96", "--lf-q18-starts 22,40,58,76,94", 1)
+          elif cfg == "ahead26-fix":
+              assert "--lf-ahead 24" in mod_t and "--lf-q18-starts 24,42,60,78,96" in mod_t
+              mod_t = mod_t.replace("--lf-ahead 24", "--lf-ahead 26", 1)
+              mod_t = mod_t.replace("--lf-q18-starts 24,42,60,78,96", "--lf-q18-starts 26,44,62,80,98", 1)
+          elif cfg == "fold56":
+              assert "--fold-window 58" in mod_t
+              mod_t = mod_t.replace("--fold-window 58", "--fold-window 56", 1)
+          elif cfg == "fold54":
+              assert "--fold-window 58" in mod_t
+              mod_t = mod_t.replace("--fold-window 58", "--fold-window 54", 1)
+          elif cfg == "frbonus1":
+              cen_t, n = re.subn(r"const FR_BONUS: f64 = [0-9.]+;", "const FR_BONUS: f64 = 1.00;", cen_t, count=1)
               assert n == 1
-          elif cfg == "alpha002":
-              cen_t, n = re.subn(r"const ALPHA: f64 = [0-9.]+;", "const ALPHA: f64 = 0.02;", cen_t, count=1)
+          elif cfg == "maxk96":
+              cen_t, n = re.subn(r"const MAX_K: u32 = \d+;", "const MAX_K: u32 = 96;", cen_t, count=1)
               assert n == 1
           else:
               raise SystemExit(f"Unknown CFG={cfg}")
@@ -131,9 +128,9 @@ jobs:
               for line in log.read_text(errors="replace").splitlines():
                   s = line.strip()
                   if any(k in s for k in (
-                      "tested shots", "classical mismatches", "phase-garbage",
-                      "ancilla-garbage", "all 9024 shots", "avg executed Toffoli",
-                      "avg executed Clifford", "emitted ops", "qubits      :",
+                      "[pr3963] static T", "tested shots", "classical mismatches",
+                      "phase-garbage", "ancilla-garbage", "all 9024 shots",
+                      "avg executed Toffoli", "emitted ops", "qubits      :",
                   )):
                       print(f"| log | `{s}` |")
           PY
@@ -172,63 +169,54 @@ jobs:
           pattern: rust-benchmark-log-*
           path: results
 
-      - name: Rank sweep results against baseline
-        env:
-          BASELINE_SCORE: ${{ github.event.inputs.baseline_score || '872441957' }}
+      - name: Rank sweep results by (qubits, static_t, ops)
         run: |
           python3 - << 'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json, os, re
+          import re
           from pathlib import Path
 
-          baseline = float(os.environ["BASELINE_SCORE"])
           rows = []
           for d in sorted(Path("results").glob("rust-benchmark-log-*")):
               m = re.search(r"-cfg-(.+)$", d.name)
               cfg = m.group(1) if m else "?"
-              score_val = None
               qubits = None
-              avg_t = None
-              shots_ok = False
+              static_t = None
+              ops = None
               mismatches = "?"
-
-              score_f = d / "challenge/score.json"
-              if not score_f.is_file():
-                  score_f = d / "score.json"
-              if score_f.is_file():
-                  data = json.loads(score_f.read_text())
-                  score_val = data.get("score")
-                  qubits = data.get("qubits")
-                  avg_t = data.get("avg_toffoli") or data.get("toffoli")
-
+              phase_g = "?"
               log_f = d / "rust_benchmark_output.log"
               if log_f.is_file():
                   txt = log_f.read_text(errors="replace")
-                  if "all 9024 shots OK" in txt:
-                      shots_ok = True
+                  mq = re.search(r"qubits\s*:\s*(\d+)", txt)
+                  if mq:
+                      qubits = int(mq.group(1))
+                  mt_all = re.findall(r"\[pr3963\] static T \d+ -> (\d+)", txt)
+                  if mt_all:
+                      static_t = int(mt_all[-1])
+                  mo = re.search(r"emitted ops\s*:\s*(\d+)", txt)
+                  if mo:
+                      ops = int(mo.group(1))
                   mm = re.search(r"classical mismatches\s*:\s*(\d+)", txt)
                   if mm:
                       mismatches = mm.group(1)
-                  mq = re.search(r"qubits\s*:\s*(\d+)", txt)
-                  if mq and qubits is None:
-                      qubits = int(mq.group(1))
-                  mt = re.search(r"avg executed Toffoli\s*:\s*([0-9.]+)", txt)
-                  if mt and avg_t is None:
-                      avg_t = float(mt.group(1))
-                  if score_val is None and qubits is not None and avg_t is not None:
-                      score_val = qubits * avg_t
+                  mp = re.search(r"phase-garbage batches\s*:\s*(\d+)", txt)
+                  if mp:
+                      phase_g = mp.group(1)
+              rows.append((
+                  qubits if qubits is not None else 999999,
+                  static_t if static_t is not None else 999999999,
+                  ops if ops is not None else 999999999,
+                  cfg, qubits, static_t, ops, mismatches, phase_g,
+              ))
 
-              verdict = "FAIL/INCOMPLETE"
-              if shots_ok and mismatches == "0" and score_val is not None:
-                  verdict = "NEW BEST" if score_val < baseline else "PASS (slower)"
-              rows.append((score_val if score_val is not None else float("inf"), cfg, qubits, avg_t, mismatches, verdict))
-
-          rows.sort(key=lambda r: r[0])
-          print(f"### Rust Sweep Leaderboard (baseline `{int(baseline):,}`)\n")
-          print("| Config | Qubits | Avg Toffoli | Score | Mismatches | Verdict |")
+          rows.sort()
+          print("### Rust Static-Circuit Sweep (ranked by Qubits → Static T → Ops)\n")
+          print("*Baseline (`a36389ee`): `Q=1219`, `emitted ops=10,051,782`, `score=872,441,957` (`0` mismatches with hunted `TAIL_NONCE`)*\n")
+          print("| Config | Qubits | Final Static T | Emitted Ops | Mismatches | Phase-garbage |")
           print("| --- | --- | --- | --- | --- | --- |")
-          for score, cfg, q, t, mm, verdict in rows:
-              s_str = f"{score:,.0f}" if score != float("inf") else "—"
-              q_str = str(q) if q is not None else "—"
-              t_str = f"{t:,.3f}" if isinstance(t, (int, float)) else "—"
-              print(f"| `{cfg}` | `{q_str}` | `{t_str}` | `{s_str}` | `{mm}` | **{verdict}** |")
+          for _, _, _, cfg, q, st, op, mm, pg in rows:
+              q_s = str(q) if q is not None else "—"
+              st_s = f"{st:,}" if st is not None else "—"
+              op_s = f"{op:,}" if op is not None else "—"
+              print(f"| `{cfg}` | `{q_s}` | `{st_s}` | `{op_s}` | `{mm}` | `{pg}` |")
           PY
