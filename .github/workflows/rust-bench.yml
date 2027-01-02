@@ -8,10 +8,10 @@ on:
       - "rust-patches/**"
   workflow_dispatch:
     inputs:
-      baseline_score:
-        description: "Current best score to flag NEW BEST against"
-        type: string
-        default: "872441957"
+      fast_screen:
+        description: "Fast discovery mode (BLOCKS=512, build_circuit only, skips 9024-shot eval)"
+        type: boolean
+        default: true
 
 concurrency:
   group: rust-bench-${{ github.ref }}
@@ -25,12 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         cfg:
-          - ahead22-fix
-          - ahead26-fix
-          - fold56
-          - fold54
+          - base-ctrl
           - frbonus1
-          - maxk96
+          - frbonus15
+          - frbonus1-alpha002
+          - frbonus1-odc025
+          - frbonus1-tpl580
     steps:
       - name: Checkout this repo (for optional rust-patches/)
         uses: actions/checkout@v4
@@ -58,81 +58,85 @@ jobs:
         working-directory: challenge
         env:
           CFG: ${{ matrix.cfg }}
+          FAST_SCREEN: ${{ github.event.inputs.fast_screen || 'true' }}
         run: |
           python3 - << 'PY'
           import os, re
           from pathlib import Path
 
           cfg = os.environ["CFG"]
-          mod_p = Path("src/point_add/mod.rs")
+          fast = os.environ["FAST_SCREEN"].lower() == "true"
           cen_p = Path("src/point_add/census.rs")
-          mod_t = mod_p.read_text()
           cen_t = cen_p.read_text()
 
-          if cfg == "ahead22-fix":
-              assert "--lf-ahead 24" in mod_t and "--lf-q18-starts 24,42,60,78,96" in mod_t
-              mod_t = mod_t.replace("--lf-ahead 24", "--lf-ahead 22", 1)
-              mod_t = mod_t.replace("--lf-q18-starts 24,42,60,78,96", "--lf-q18-starts 22,40,58,76,94", 1)
-          elif cfg == "ahead26-fix":
-              assert "--lf-ahead 24" in mod_t and "--lf-q18-starts 24,42,60,78,96" in mod_t
-              mod_t = mod_t.replace("--lf-ahead 24", "--lf-ahead 26", 1)
-              mod_t = mod_t.replace("--lf-q18-starts 24,42,60,78,96", "--lf-q18-starts 26,44,62,80,98", 1)
-          elif cfg == "fold56":
-              assert "--fold-window 58" in mod_t
-              mod_t = mod_t.replace("--fold-window 58", "--fold-window 56", 1)
-          elif cfg == "fold54":
-              assert "--fold-window 58" in mod_t
-              mod_t = mod_t.replace("--fold-window 58", "--fold-window 54", 1)
+          if fast:
+              cen_t, nb = re.subn(r"const BLOCKS: usize = \d+;", "const BLOCKS: usize = 512;", cen_t, count=1)
+              assert nb == 1, "Could not patch BLOCKS"
+
+          def set_const(txt, name, val):
+              new_txt, n = re.subn(rf"const {name}: [^=]+= [^;]+;", lambda m: m.group(0).split("=")[0] + f"= {val};", txt, count=1)
+              assert n == 1, f"Could not patch {name}"
+              return new_txt
+
+          if cfg == "base-ctrl":
+              pass
           elif cfg == "frbonus1":
-              cen_t, n = re.subn(r"const FR_BONUS: f64 = [0-9.]+;", "const FR_BONUS: f64 = 1.00;", cen_t, count=1)
-              assert n == 1
-          elif cfg == "maxk96":
-              cen_t, n = re.subn(r"const MAX_K: u32 = \d+;", "const MAX_K: u32 = 96;", cen_t, count=1)
-              assert n == 1
+              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
+          elif cfg == "frbonus15":
+              cen_t = set_const(cen_t, "FR_BONUS", "1.50")
+          elif cfg == "frbonus1-alpha002":
+              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
+              cen_t = set_const(cen_t, "ALPHA", "0.02")
+          elif cfg == "frbonus1-odc025":
+              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
+              cen_t = set_const(cen_t, "ODC_W", "0.25")
+          elif cfg == "frbonus1-tpl580":
+              cen_t = set_const(cen_t, "FR_BONUS", "1.00")
+              cen_t = set_const(cen_t, "MIN_TPL", "580.0")
           else:
               raise SystemExit(f"Unknown CFG={cfg}")
 
-          mod_p.write_text(mod_t)
           cen_p.write_text(cen_t)
-          print(f"Applied experiment CFG={cfg}")
+          print(f"Applied CFG={cfg} (fast_screen={fast})")
           PY
-          git diff --stat src/point_add/
+          git diff src/point_add/census.rs
 
-      - name: Run Rust setup.sh & benchmark.sh
+      - name: Run Rust build_circuit (fast) or full benchmark.sh
         working-directory: challenge
+        env:
+          FAST_SCREEN: ${{ github.event.inputs.fast_screen || 'true' }}
         run: |
           set -o pipefail
           chmod +x ./setup.sh ./benchmark.sh
-          ./setup.sh
-          ./benchmark.sh | tee ../rust_benchmark_output.log
+          if [ "$FAST_SCREEN" = "true" ]; then
+            echo "=== FAST SCREEN MODE: build_circuit only (BLOCKS=512) ==="
+            cargo build --release --bin build_circuit
+            ./target/release/build_circuit 2>&1 | tee ../rust_benchmark_output.log
+          else
+            ./setup.sh
+            ./benchmark.sh 2>&1 | tee ../rust_benchmark_output.log
+          fi
 
       - name: Write per-job summary to GITHUB_STEP_SUMMARY
         if: always()
         run: |
           {
-            echo "### Rust ECDSA.fail Benchmark (\`${{ matrix.cfg }}\`)"
+            echo "### Rust ECDSA.fail Benchmark (\`${{ matrix.cfg }}\`, fast=\`${{ github.event.inputs.fast_screen || 'true' }}\`)"
             echo ""
             echo "| Metric | Value |"
             echo "| --- | --- |"
             python3 - << 'PY'
-          import json
           from pathlib import Path
           log = Path("rust_benchmark_output.log")
-          score_f = Path("challenge/score.json")
-          if score_f.is_file():
-              data = json.loads(score_f.read_text())
-              for k in ("score", "qubits", "toffoli", "avg_toffoli", "clifford", "shots_passed"):
-                  if k in data:
-                      print(f"| `{k}` | `{data[k]}` |")
           if log.is_file():
               for line in log.read_text(errors="replace").splitlines():
                   s = line.strip()
                   if any(k in s for k in (
                       "[pr3963] static T", "tested shots", "classical mismatches",
                       "phase-garbage", "ancilla-garbage", "all 9024 shots",
-                      "avg executed Toffoli", "emitted ops", "qubits      :",
+                      "avg executed Toffoli", "emitted ops", "qubits",
                   )):
-                      print(f"| log | `{s}` |")
+                      print(f"| log | `{s[:140]}` |")
           PY
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -182,8 +186,6 @@ jobs:
               qubits = None
               static_t = None
               ops = None
-              mismatches = "?"
-              phase_g = "?"
               log_f = d / "rust_benchmark_output.log"
               if log_f.is_file():
                   txt = log_f.read_text(errors="replace")
@@ -196,27 +198,21 @@ jobs:
                   mo = re.search(r"emitted ops\s*:\s*(\d+)", txt)
                   if mo:
                       ops = int(mo.group(1))
-                  mm = re.search(r"classical mismatches\s*:\s*(\d+)", txt)
-                  if mm:
-                      mismatches = mm.group(1)
-                  mp = re.search(r"phase-garbage batches\s*:\s*(\d+)", txt)
-                  if mp:
-                      phase_g = mp.group(1)
               rows.append((
                   qubits if qubits is not None else 999999,
                   static_t if static_t is not None else 999999999,
                   ops if ops is not None else 999999999,
-                  cfg, qubits, static_t, ops, mismatches, phase_g,
+                  cfg, qubits, static_t, ops,
               ))
 
           rows.sort()
-          print("### Rust Static-Circuit Sweep (ranked by Qubits → Static T → Ops)\n")
-          print("*Baseline (`a36389ee`): `Q=1219`, `emitted ops=10,051,782`, `score=872,441,957` (`0` mismatches with hunted `TAIL_NONCE`)*\n")
-          print("| Config | Qubits | Final Static T | Emitted Ops | Mismatches | Phase-garbage |")
-          print("| --- | --- | --- | --- | --- | --- |")
-          for _, _, _, cfg, q, st, op, mm, pg in rows:
+          print("### Rust Fast-Screen Sweep (`BLOCKS=512`, `build_circuit` only)\n")
+          print("*Full `BLOCKS=8192` baseline (`a36389ee`): `Q=1219`, `emitted ops=10,051,782`, `score=872,441,957`*\n")
+          print("| Config | Qubits | Final Static T | Emitted Ops |")
+          print("| --- | --- | --- | --- |")
+          for _, _, _, cfg, q, st, op in rows:
               q_s = str(q) if q is not None else "—"
               st_s = f"{st:,}" if st is not None else "—"
               op_s = f"{op:,}" if op is not None else "—"
-              print(f"| `{cfg}` | `{q_s}` | `{st_s}` | `{op_s}` | `{mm}` | `{pg}` |")
+              print(f"| `{cfg}` | `{q_s}` | `{st_s}` | `{op_s}` |")
           PY
